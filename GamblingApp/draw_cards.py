@@ -42,6 +42,25 @@ TEXT_DARK = ( 22,  26,  42)   # dark text on light panel
 BTN_BG    = (195, 199, 212)   # button pill fill
 BTN_BD    = ( 55,  62,  82)   # button border
 
+# ── Team primary colours (used for background tint) ───────────────
+TEAM_COLORS: dict[str, tuple[int, int, int]] = {
+    "ATL": (197,  29,  52),  "BOS": (  0, 122,  51),
+    "BKN": ( 80,  80,  80),  "CHA": ( 29,  17,  96),
+    "CHI": (206,  17,  65),  "CLE": (134,   0,  56),
+    "DAL": (  0,  83, 188),  "DEN": ( 13,  34,  64),
+    "DET": (200,  16,  46),  "GSW": ( 29,  66, 138),
+    "HOU": (206,  17,  65),  "IND": (  0,  45,  98),
+    "LAC": (200,  16,  46),  "LAL": ( 85,  37, 130),
+    "MEM": ( 93, 118, 169),  "MIA": (152,   0,  46),
+    "MIL": (  0,  71,  27),  "MIN": ( 12,  35,  64),
+    "NOP": (  0,  22,  65),  "NYK": (  0, 107, 182),
+    "OKC": (  0, 125, 195),  "ORL": (  0, 125, 197),
+    "PHI": (  0, 107, 182),  "PHX": ( 29,  17,  96),
+    "POR": (224,  58,  62),  "SAC": ( 91,  43, 130),
+    "SAS": (120, 120, 130),  "TOR": (206,  17,  65),
+    "UTA": (  0,  43,  92),  "WAS": (  0,  43,  92),
+}
+
 # ── Image URLs + local asset paths ────────────────────────────────
 HEADSHOT_URL = "https://cdn.nba.com/headshots/nba/latest/1040x760/{pid}.png"
 LOGO_URL     = "https://a.espncdn.com/i/teamlogos/nba/500/{abbr}.png"
@@ -105,29 +124,35 @@ _FONT_DIR = os.path.join(os.path.dirname(__file__), "fonts")
 _BOXSCORE = os.path.join(os.path.dirname(__file__), "..", "BoxscoreApp", "fonts")
 
 
+_GFONTS_URLS = {
+    "Cinzel-Regular.ttf":
+        "https://github.com/google/fonts/raw/main/ofl/cinzel/Cinzel%5Bwght%5D.ttf",
+    "BarlowCondensed-ExtraBold.ttf":
+        "https://github.com/google/fonts/raw/main/ofl/barlowcondensed/BarlowCondensed-ExtraBold.ttf",
+    "BebasNeue-Regular.ttf":
+        "https://github.com/google/fonts/raw/main/ofl/bebasneue/BebasNeue-Regular.ttf",
+}
+
 def _dl_gfont(family: str, filename: str) -> str | None:
     """Download a Google Font TTF and return its local path."""
     for d in [_FONT_DIR, _BOXSCORE]:
         p = os.path.join(d, filename)
         if os.path.exists(p):
             return p
+    url = _GFONTS_URLS.get(filename)
+    if not url:
+        return None
     os.makedirs(_FONT_DIR, exist_ok=True)
     path = os.path.join(_FONT_DIR, filename)
     try:
-        ua  = "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)"
-        css = requests.get(
-            f"https://fonts.googleapis.com/css?family={family.replace(' ', '+')}",
-            headers={"User-Agent": ua}, timeout=10
-        ).text
-        m = re.search(r"url\((https://fonts\.gstatic\.com/[^)]+\.ttf)\)", css)
-        if m:
-            data = requests.get(m.group(1), timeout=10).content
-            with open(path, "wb") as f:
-                f.write(data)
-            print(f"Downloaded {family} → {path}")
-            return path
+        data = requests.get(url, headers={"User-Agent": "Mozilla/5.0"},
+                            timeout=30, allow_redirects=True).content
+        with open(path, "wb") as f:
+            f.write(data)
+        print(f"Downloaded {filename}")
+        return path
     except Exception as e:
-        print(f"Warning: could not download {family}: {e}")
+        print(f"Warning: could not download {filename}: {e}")
     return None
 
 
@@ -146,8 +171,10 @@ _SERIF = (
          "/usr/share/fonts/truetype/freefont/FreeSerif.ttf")
 )
 
-# Sans   — used for buttons, badges, footer
+# Sans   — Barlow Condensed ExtraBold (NBA broadcast / scoreboard style)
 _SANS = (
+    _dl_gfont("Barlow+Condensed:800", "BarlowCondensed-ExtraBold.ttf") or
+    _dl_gfont("Barlow+Condensed:700", "BarlowCondensed-Bold.ttf") or
     _dl_gfont("Bebas Neue", "BebasNeue-Regular.ttf") or
     _sys("C:/Windows/Fonts/arialbd.ttf",
          "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
@@ -263,7 +290,8 @@ def triangle(draw: ImageDraw.ImageDraw, tip_x: int, tip_y: int,
 
 
 def prop_button(draw: ImageDraw.ImageDraw, label: str, line: str, odds: str,
-                x: int, y: int, w: int, h: int, side: str):
+                x: int, y: int, w: int, h: int, side: str,
+                font_label=None, font_detail=None, arrow_size: int = 9):
     """
     Pill-shaped UNDER/OVER button.
       label  — "UNDER" or "OVER"
@@ -273,23 +301,26 @@ def prop_button(draw: ImageDraw.ImageDraw, label: str, line: str, odds: str,
     """
     r = h // 2
     draw.rounded_rectangle([x, y, x + w, y + h], radius=r, fill=BTN_BG)
-    draw.rounded_rectangle([x, y, x + w, y + h], radius=r, outline=BTN_BD, width=2)
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=r, outline=BTN_BD, width=max(2, arrow_size // 4))
 
     mid_y     = y + h // 2
-    arrow_pad = 16
+    arrow_pad = max(16, h // 3)
     if side == "left":
-        triangle(draw, x + arrow_pad, mid_y, "left")
+        triangle(draw, x + arrow_pad, mid_y, "left", size=arrow_size)
     else:
-        triangle(draw, x + w - arrow_pad, mid_y, "right")
+        triangle(draw, x + w - arrow_pad, mid_y, "right", size=arrow_size)
 
-    lf   = sans(21)
-    df   = sans(18)
-    det  = f"{line} @ {odds}"
-    lb   = draw.textbbox((0, 0), label, font=lf)
-    db   = draw.textbbox((0, 0), det,   font=df)
-    tcx  = x + w // 2
-    draw.text((tcx - (lb[2] - lb[0]) // 2, y + 8),  label, font=lf, fill=TEXT_DARK)
-    draw.text((tcx - (db[2] - db[0]) // 2, y + 30), det,   font=df, fill=(55, 62, 80))
+    lf  = font_label  or sans(21)
+    df  = font_detail or sans(18)
+    det = f"{line} @ {odds}"
+    lb  = draw.textbbox((0, 0), label, font=lf)
+    db  = draw.textbbox((0, 0), det,   font=df)
+    lh  = lb[3] - lb[1]
+    dh  = db[3] - db[1]
+    tcx = x + w // 2
+    top = y + (h - lh - dh - 6) // 2
+    draw.text((tcx - (lb[2] - lb[0]) // 2, top),          label, font=lf, fill=TEXT_DARK)
+    draw.text((tcx - (db[2] - db[0]) // 2, top + lh + 6), det,   font=df, fill=(55, 62, 80))
 
 
 def game_button(draw: ImageDraw.ImageDraw, team_short: str, ml: str,
@@ -311,90 +342,119 @@ def game_button(draw: ImageDraw.ImageDraw, team_short: str, ml: str,
 # ── Card renderers ────────────────────────────────────────────────
 
 def draw_prop_card(data: dict) -> Image.Image:
-    img  = Image.new("RGBA", (CARD_W, PROP_H), BG_CARD)
+    # Use blankProp.png (1024×1535) as the pre-made background template
+    base_path = os.path.join(_BASE, "blankProp.png")
+    img  = Image.open(base_path).convert("RGBA")
+    W, H = img.size   # 1024 × 1535
+
+    pid       = data.get("PLAYER_ID", "")
+    abbr      = data.get("TEAM_ABBR", "").lower()
+    opp       = data.get("OPPONENT_ABBR", "")
+    name      = data.get("PLAYER", "Unknown Player")
+    stat      = data.get("STAT", "")
+    line      = data.get("LINE", "—")
+    over      = data.get("OVER",  "+100")
+    under     = data.get("UNDER", "-100")
+    game_date = data.get("DATE", _date.today().strftime("%b %d, %Y").upper())
+    line_val  = line.rstrip("%")
+
+    # ── Team colour tint on the card background ──────────────────
+    team_color = TEAM_COLORS.get(abbr.upper())
+    if team_color:
+        # Skip near-white colours — they'd wash out the card
+        lum = 0.299 * team_color[0] + 0.587 * team_color[1] + 0.114 * team_color[2]
+        if lum < 200:
+            TINT_BORDER = 38
+            tint = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            ImageDraw.Draw(tint).rectangle(
+                [TINT_BORDER, TINT_BORDER, W - TINT_BORDER, H - TINT_BORDER],
+                fill=(*team_color, 90)   # ~35 % opacity
+            )
+            img = Image.alpha_composite(img, tint)
+
     draw = ImageDraw.Draw(img)
 
-    pid      = data.get("PLAYER_ID", "")
-    abbr     = data.get("TEAM_ABBR", "").lower()
-    opp      = data.get("OPPONENT_ABBR", "")
-    name     = data.get("PLAYER", "Unknown Player")
-    stat     = data.get("STAT", "")
-    line     = data.get("LINE", "—")
-    over     = data.get("OVER",  "+100")
-    under    = data.get("UNDER", "-100")
-    game_date = data.get("DATE", _date.today().strftime("%b %d, %Y").upper())
-
-    # Strip % from line for button display (keep in data["LINE"] for label)
-    line_val = line.rstrip("%")
-
-    # ── Team logo ──────────────────────────────────────────────────
+    # ── Large team logo (hero, behind headshot) ───────────────────
     if abbr:
         logo = fetch_logo(abbr)
         if logo:
-            paste_logo(img, logo, CARD_W // 2, 148, size=220, opacity=0.68)
+            paste_logo(img, logo, W // 2, 390, size=720, opacity=0.70)
 
-    # ── Circular headshot ──────────────────────────────────────────
+    # ── Circular player headshot ──────────────────────────────────
+    SHOT_D  = 420          # diameter in pixels
+    SHOT_CY = 505          # vertical centre of headshot
     if pid:
         shot = fetch_headshot(pid)
         if shot:
-            circle = circle_headshot(shot, diameter=188)
-            img.paste(circle, (CARD_W // 2 - 94, 54), circle)
+            circle = circle_headshot(shot, diameter=SHOT_D)
+            img.paste(circle, (W // 2 - SHOT_D // 2, SHOT_CY - SHOT_D // 2), circle)
 
-    # ── Bottom panel (light grey block) ───────────────────────────
-    panel_y = 458
-    draw.rectangle([0, panel_y, CARD_W, PROP_H], fill=BG_BOTTOM)
+    # ── Panels: 40 px inset so blankProp border is never covered ────
+    BORDER   = 40
+    PANEL_Y  = 1160   # top of light button panel
+    FOOTER_Y = 1305   # separator between panel and footer
 
-    # ── Footer ────────────────────────────────────────────────────
-    footer_y = 590
-    draw.rectangle([0, footer_y, CARD_W, PROP_H], fill=BG_FOOTER)
+    # Light button panel only — footer uses card's original texture
+    draw.rectangle([BORDER, PANEL_Y, W - BORDER, FOOTER_Y], fill=BG_BOTTOM)
 
-    # ── Gold border + corners (drawn last so they sit on top) ─────
-    draw_border(draw, CARD_W, PROP_H)
-    draw_corners(draw, CARD_W, PROP_H)
+    # thin gold separator line above footer
+    draw.line([(BORDER, FOOTER_Y), (W - BORDER, FOOTER_Y)], fill=GOLD, width=2)
 
     # ── Player name ───────────────────────────────────────────────
-    cx(draw, name, serif(40), y=300, color=TEXT_CARD)
+    cx(draw, name, serif(82), y=762, color=TEXT_CARD, width=W)
 
     # ── Stat label ────────────────────────────────────────────────
-    cx(draw, stat, serif(28), y=348, color=TEXT_DIM)
+    cx(draw, stat, serif(56), y=876, color=TEXT_DIM,  width=W)
 
-    # ── Line value (large) ────────────────────────────────────────
-    cx(draw, line, serif(92), y=368, color=TEXT_CARD)
+    # ── Line value (very large centrepiece) ───────────────────────
+    cx(draw, line, serif(172), y=934, color=TEXT_CARD, width=W)
 
-    # ── UNDER / OVER buttons ──────────────────────────────────────
-    bw, bh = 196, 54
-    gap    = 14
-    bx1    = (CARD_W - bw * 2 - gap) // 2
+    # ── UNDER / OVER pill buttons ─────────────────────────────────
+    bw, bh = 418, 106
+    gap    = 20
+    bx1    = (W - bw * 2 - gap) // 2
     bx2    = bx1 + bw + gap
-    by     = panel_y + (footer_y - panel_y - bh) // 2
+    by     = PANEL_Y + (FOOTER_Y - PANEL_Y - bh) // 2
 
-    prop_button(draw, "UNDER", line_val, under, bx1, by, bw, bh, side="left")
-    prop_button(draw, "OVER",  line_val, over,  bx2, by, bw, bh, side="right")
+    lf = sans(42)
+    df = sans(34)
+    prop_button(draw, "UNDER", line_val, under, bx1, by, bw, bh, "left",
+                font_label=lf, font_detail=df, arrow_size=18)
+    prop_button(draw, "OVER",  line_val, over,  bx2, by, bw, bh, "right",
+                font_label=lf, font_detail=df, arrow_size=18)
 
-    # ── Footer content ────────────────────────────────────────────
-    fy_mid = footer_y + (PROP_H - footer_y) // 2 - 10
+    # ── Footer — on card texture, no fill rectangle ───────────────
+    FL          = 62     # footer logo size
+    FOOT_MARGIN = 120    # inset from sides — clears blankProp corner ornaments
+    # Centre of the safe footer zone (FOOTER_Y → ~1440), pulled up to avoid ornaments
+    fy_mid = FOOTER_Y + (H - FOOTER_Y) // 2 - 45   # ≈ 1375
 
-    # Player's team logo on the far left
-    logo_x = 30
+    cursor = FOOT_MARGIN
+
+    # Player's team logo — centred at fy_mid
     if abbr:
         logo = fetch_logo(abbr)
         if logo:
-            paste_logo(img, logo, logo_x, fy_mid + 10, size=36, opacity=1.0)
+            paste_logo(img, logo, cursor + FL // 2, fy_mid, size=FL, opacity=1.0)
+    cursor += FL + 12
 
-    # "vs. OPP" with opponent logo if available
-    vs_x = logo_x + 22
+    # "vs. OPP" text then opponent logo
     if opp:
+        fsz = sans(54)
+        tb  = draw.textbbox((0, 0), f"vs. {opp.upper()}", font=fsz)
+        draw.text((cursor, fy_mid - (tb[1] + tb[3]) // 2),
+                  f"vs. {opp.upper()}", font=fsz, fill=TEXT_CARD)
+        cursor += (tb[2] - tb[0]) + 12
         opp_logo = fetch_logo(opp.lower())
         if opp_logo:
-            paste_logo(img, opp_logo, vs_x + 14, fy_mid + 10, size=28, opacity=1.0)
-            vs_x += 32
+            paste_logo(img, opp_logo, cursor + FL // 2, fy_mid, size=FL, opacity=1.0)
 
-    opp_text  = f"vs. {opp.upper()}" if opp else ""
+    # Date, right-aligned, same vertical centre
     date_text = f"DATE: {game_date}"
-    draw.text((vs_x + 4, fy_mid + 2), opp_text,  font=sans(22), fill=TEXT_CARD)
-    db = draw.textbbox((0, 0), date_text, font=sans(20))
-    draw.text((CARD_W - 18 - (db[2] - db[0]), fy_mid + 4),
-              date_text, font=sans(20), fill=TEXT_DIM)
+    dfz = sans(46)
+    db  = draw.textbbox((0, 0), date_text, font=dfz)
+    draw.text((W - FOOT_MARGIN - (db[2] - db[0]), fy_mid - (db[1] + db[3]) // 2),
+              date_text, font=dfz, fill=TEXT_DIM)
 
     return img.convert("RGB")
 

@@ -214,8 +214,15 @@ def get_team_def_data() -> dict:
     return result
 
 
-def get_todays_team_ids() -> list[int]:
-    """Return a flat list of team IDs playing tonight."""
+def get_todays_team_ids() -> tuple[list[int], dict, list[dict]]:
+    """
+    Return (team_ids, opp_name_map, nba_games).
+
+    opp_name_map: {team_full_name: opponent_full_name}
+    nba_games:    [{away_name, away_abbr, home_name, home_abbr, away_ml, home_ml}]
+    All sourced from ScoreboardV3 so the game list is always correct.
+    First team in each group = away; second = home (NBA API convention).
+    """
     today = date.today().strftime("%Y-%m-%d")
     print(f"Checking for games on {today}...")
     time.sleep(0.8)
@@ -226,56 +233,66 @@ def get_todays_team_ids() -> list[int]:
     team_df = dfs[2]
 
     if team_df.empty:
-        return []
+        return [], {}, []
 
-    team_ids = list(team_df["teamId"].astype(int).unique())
+    team_ids     = list(team_df["teamId"].astype(int).unique())
+    opp_name_map = {}
+    nba_games    = []
+
+    if "gameId" in team_df.columns:
+        for _, grp in team_df.groupby("gameId"):
+            grp = grp.reset_index(drop=True)
+            if len(grp) < 2:
+                continue
+            # ScoreboardV3 lists HOME team first, AWAY team second
+            home_row = grp.iloc[0]
+            away_row = grp.iloc[1]
+            home_name = f"{home_row['teamCity']} {home_row['teamName']}"
+            away_name = f"{away_row['teamCity']} {away_row['teamName']}"
+            opp_name_map[away_name] = home_name
+            opp_name_map[home_name] = away_name
+            nba_games.append({
+                "away_name": away_name, "away_abbr": away_row["teamTricode"],
+                "home_name": home_name, "home_abbr": home_row["teamTricode"],
+                "away_ml": None, "home_ml": None,
+            })
+
     print(f"  {len(game_df)} game(s) tonight — {len(team_ids)} teams.")
-    return team_ids
+    return team_ids, opp_name_map, nba_games
 
 
-def get_todays_games_with_odds() -> list[dict]:
+def get_espn_odds() -> dict:
     """
-    Fetch tonight's games from ESPN and return a list of:
-      { away_name, away_ml, home_name, home_ml }
+    Fetch moneyline odds from ESPN (with today's date parameter) and return
+    {team_abbr_upper: (away_ml, home_ml)} keyed by the AWAY team abbreviation.
+    Used only to overlay odds onto the ScoreboardV3 game list.
     """
+    today_str = date.today().strftime("%Y%m%d")
     try:
-        resp = requests.get(ESPN_SCOREBOARD_URL, timeout=10)
+        resp = requests.get(f"{ESPN_SCOREBOARD_URL}?dates={today_str}", timeout=10)
         resp.raise_for_status()
         data = resp.json()
     except Exception as e:
-        print(f"  Warning: could not fetch ESPN scoreboard — {e}")
-        return []
+        print(f"  Warning: could not fetch ESPN odds — {e}")
+        return {}
 
-    games = []
+    odds_map = {}   # away_abbr_upper -> (away_ml_str, home_ml_str)
     for event in data.get("events", []):
         comp      = event.get("competitions", [{}])[0]
-        away_name = home_name = None
-
-        away_abbr = home_abbr = None
+        away_abbr = None
         for team in comp.get("competitors", []):
-            t    = team.get("team", {})
-            full = t.get("displayName", "Unknown")
-            abbr = t.get("abbreviation", "")
-            if team.get("homeAway") == "home":
-                home_name = full
-                home_abbr = abbr
-            else:
-                away_name = full
-                away_abbr = abbr
+            if team.get("homeAway") == "away":
+                away_abbr = team.get("team", {}).get("abbreviation", "").upper()
 
-        away_ml = home_ml = None
         odds_list = comp.get("odds", [])
-        if odds_list:
+        if odds_list and away_abbr:
             ml      = odds_list[0].get("moneyline", {})
             away_ml = ml.get("away", {}).get("close", {}).get("odds")
             home_ml = ml.get("home", {}).get("close", {}).get("odds")
+            if away_ml and home_ml:
+                odds_map[away_abbr] = (away_ml, home_ml)
 
-        games.append({
-            "away_name": away_name, "away_ml": away_ml, "away_abbr": away_abbr,
-            "home_name": home_name, "home_ml": home_ml, "home_abbr": home_abbr,
-        })
-
-    return games
+    return odds_map
 
 
 def get_rosters(team_ids: list[int]) -> dict:
@@ -428,9 +445,9 @@ def write_game_card(i: int, game: dict):
 def main():
     os.makedirs(CARDS_DIR, exist_ok=True)
 
-    stats_by_id = load_player_stats()
-    def_data    = get_team_def_data()
-    team_ids    = get_todays_team_ids()
+    stats_by_id                      = load_player_stats()
+    def_data                         = get_team_def_data()
+    team_ids, opp_name_map, nba_games = get_todays_team_ids()
 
     if not team_ids:
         print("No games tonight — no cards generated.")
@@ -440,15 +457,19 @@ def main():
     out_players = get_out_players()
     print(f"  {len(out_players)} player(s) marked Out — will be skipped.")
 
-    print("Fetching tonight's games and odds...")
-    games = get_todays_games_with_odds()
+    print("Fetching ESPN moneyline odds...")
+    espn_odds = get_espn_odds()
 
-    # Build opponent lookup: team_name -> opponent team_name
-    opponent_map = {}
-    for game in games:
-        if game["away_name"] and game["home_name"]:
-            opponent_map[game["away_name"]] = game["home_name"]
-            opponent_map[game["home_name"]] = game["away_name"]
+    # Overlay ESPN odds onto the ScoreboardV3 game list
+    for g in nba_games:
+        away_key = g["away_abbr"].upper()
+        if away_key in espn_odds:
+            raw_away, raw_home = espn_odds[away_key]
+            g["away_ml"] = raw_away
+            g["home_ml"] = raw_home
+
+    # Opponent map from ScoreboardV3 is the authoritative source
+    opponent_map = dict(opp_name_map)
 
     print("Fetching team rosters...")
     rosters  = get_rosters(team_ids)
@@ -489,15 +510,15 @@ def main():
         over_ml, under_ml = calculate_odds(avg, line_val, col, opp_rank)
         write_prop_card(i, player, col, label, avg, line_val, line_display, over_ml, under_ml)
 
-    if games:
-        print(f"\nGenerating {len(games)} game winner card(s)...\n")
-        for j, game in enumerate(games, start=num_cards + 1):
+    if nba_games:
+        print(f"\nGenerating {len(nba_games)} game winner card(s)...\n")
+        for j, game in enumerate(nba_games, start=num_cards + 1):
             write_game_card(j, game)
     else:
         print("\nNo game data available — skipping game cards.")
 
-    total = num_cards + len(games)
-    print(f"\n{total} card(s) saved to '{CARDS_DIR}/'  ({num_cards} props + {len(games)} games)")
+    total = num_cards + len(nba_games)
+    print(f"\n{total} card(s) saved to '{CARDS_DIR}/'  ({num_cards} props + {len(nba_games)} games)")
 
 
 if __name__ == "__main__":
